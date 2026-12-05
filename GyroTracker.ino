@@ -83,4 +83,113 @@ void updateFilter(float dt) {
   float a = q0, b = q1, c = q2, d = q3;
   q0 += (-b * wx - c * wy - d * wz) * h;
   q1 += ( a * wx + c * wz - d * wy) * h;
-  q2 += ( a * wy - b * wz + d
+  q2 += ( a * wy - b * wz + d * wx) * h;
+  q3 += ( a * wz + b * wy - c * wx) * h;
+  float n = sqrtf(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3);
+  q0 /= n;  q1 /= n;  q2 /= n;  q3 /= n;
+}
+
+float rawYaw() {
+  return atan2f(2 * (q0 * q3 + q1 * q2), 1 - 2 * (q2 * q2 + q3 * q3)) * RAD_TO_DEG;
+}
+
+void drawCube() {
+  static const int8_t v[8][3] = {
+    {-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},
+    {-1,-1, 1},{1,-1, 1},{1,1, 1},{-1,1, 1}};
+  static const uint8_t f[6][4] = {
+    {0,1,2,3},{4,5,6,7},{0,1,5,4},{2,3,7,6},{1,2,6,5},{0,3,7,4}};
+  static const int8_t nrm[6][3] = {
+    {0,0,-1},{0,0,1},{0,-1,0},{0,1,0},{1,0,0},{-1,0,0}};
+  const uint16_t color[6] = {
+    TFT_RED, TFT_BLUE, TFT_DARKGREEN, TFT_ORANGE, TFT_PURPLE, TFT_DARKCYAN};
+
+  float R[3][3] = {
+    {1 - 2*(q2*q2 + q3*q3), 2*(q1*q2 - q0*q3),     2*(q1*q3 + q0*q2)},
+    {2*(q1*q2 + q0*q3),     1 - 2*(q1*q1 + q3*q3), 2*(q2*q3 - q0*q1)},
+    {2*(q1*q3 - q0*q2),     2*(q2*q3 + q0*q1),     1 - 2*(q1*q1 + q2*q2)}};
+
+  float cz = cosf(yawZero * DEG_TO_RAD), sz = sinf(yawZero * DEG_TO_RAD);
+
+  // из мировых осей в оси устройства
+  auto rotate = [&](float ix, float iy, float iz, float &x, float &y, float &z) {
+    float wx = ix * cz - iy * sz;
+    float wy = ix * sz + iy * cz;
+    x = R[0][0]*wx + R[1][0]*wy + R[2][0]*iz;
+    y = R[0][1]*wx + R[1][1]*wy + R[2][1]*iz;
+    z = R[0][2]*wx + R[1][2]*wy + R[2][2]*iz;
+  };
+
+  int px[8], py[8];
+  for (int i = 0; i < 8; i++) {
+    float x, y, z;
+    rotate(v[i][0], v[i][1], v[i][2], x, y, z);
+    float k = 185.0f / (5.0f - z);
+    px[i] = 160 + (int)(x * k);
+    py[i] = 67 - (int)(y * k);
+  }
+
+  // рисуем только видимые грани
+  for (int i = 0; i < 6; i++) {
+    float x, y, z;
+    rotate(nrm[i][0], nrm[i][1], nrm[i][2], x, y, z);
+    if (z <= 0.2f) continue;
+    const uint8_t *p = f[i];
+    canvas.fillTriangle(px[p[0]], py[p[0]], px[p[1]], py[p[1]], px[p[2]], py[p[2]], color[i]);
+    canvas.fillTriangle(px[p[0]], py[p[0]], px[p[2]], py[p[2]], px[p[3]], py[p[3]], color[i]);
+    for (int j = 0; j < 4; j++) {
+      int n = (j + 1) % 4;
+      canvas.drawLine(px[p[j]], py[p[j]], px[p[n]], py[p[n]], TFT_WHITE);
+    }
+  }
+}
+
+void drawText() {
+  canvas.setTextSize(1);
+  canvas.setTextColor(TFT_CYAN);
+  canvas.setCursor(4, 30);  canvas.print("GYRO deg/s");
+  canvas.setTextSize(2);
+  canvas.setTextColor(TFT_WHITE);
+  canvas.setCursor(4, 48);  canvas.printf("X%5.0f", gx - biasX);
+  canvas.setCursor(4, 72);  canvas.printf("Y%5.0f", gy - biasY);
+  canvas.setCursor(4, 96);  canvas.printf("Z%5.0f", gz - biasZ);
+}
+
+void setup() {
+  auto cfg = M5.config();
+  M5.begin(cfg);
+  M5.Display.setRotation(1);
+  M5.Display.setBrightness(120);
+  M5.BtnA.setHoldThresh(1000);
+
+  if (!M5.Imu.isEnabled()) {
+    M5.Display.setTextSize(2);
+    M5.Display.println("IMU not found!");
+    while (true) delay(1000);
+  }
+  canvas.createSprite(M5.Display.width(), M5.Display.height());
+  calibrate();
+}
+
+void loop() {
+  M5.update();
+
+  if (M5.BtnA.wasHold()) calibrate();
+  else if (M5.BtnA.wasClicked()) yawZero = rawYaw();
+
+  if (readImu()) {
+    uint32_t now = micros();
+    float dt = (now - lastUs) * 1e-6f;
+    lastUs = now;
+    if (dt > 0.1f) dt = 0.1f;
+    updateFilter(dt);
+  }
+
+  if (millis() - lastDraw >= 33) {
+    lastDraw = millis();
+    canvas.fillSprite(TFT_BLACK);
+    drawCube();
+    drawText();
+    canvas.pushSprite(0, 0);
+  }
+}
