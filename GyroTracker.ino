@@ -17,6 +17,8 @@ float ax, ay, az, gx, gy, gz, yawZero = 0, yaw = 0, pitch = 0;
 uint32_t lastUs, lastSend, lastDraw, lastTry;
 int shots = 0, centers = 0;
 bool online = false;
+char problem[24] = "WAIT";
+uint32_t since = 0;
 
 void show(const char *a, const char *b = "", const char *c = "") {
   M5.Display.fillScreen(TFT_BLACK);
@@ -106,9 +108,18 @@ void connectWifi() {
   }
 }
 
+bool fail(const char *why) {
+  strlcpy(problem, why, sizeof(problem));
+  net.stop();
+  return false;
+}
+
 bool mqttConnect() {
   net.stop();
-  if (!net.connect(HOST, 1883)) return false;
+  if (WiFi.status() != WL_CONNECTED) return fail("NO WIFI");
+  IPAddress ip;
+  if (!WiFi.hostByName(HOST, ip)) return fail("NO DNS");
+  if (!net.connect(ip, 1883)) return fail("PORT FAIL");
   net.setNoDelay(true);
   char id[24];
   snprintf(id, sizeof(id), "m5-%08lx", (unsigned long)esp_random());
@@ -117,7 +128,17 @@ bool mqttConnect() {
   const uint8_t head[] = {0x10, (uint8_t)(12 + L), 0, 4, 'M', 'Q', 'T', 'T', 4, 2, 0, 60, 0, (uint8_t)L};
   memcpy(b, head, sizeof(head)); n = sizeof(head);
   memcpy(b + n, id, L); n += L;
-  return net.write(b, n) == (size_t)n;
+  if (net.write(b, n) != (size_t)n) return fail("SEND FAIL");
+  uint32_t t = millis();
+  while (net.available() < 4) {
+    if (millis() - t > 5000) return fail("NO ANSWER");
+    delay(10);
+  }
+  uint8_t r[4];
+  for (int i = 0; i < 4; i++) r[i] = net.read();
+  if (r[0] != 0x20 || r[3] != 0) return fail("REFUSED");
+  since = millis();
+  return true;
 }
 
 bool mqttPublish(const char *msg) {
@@ -156,6 +177,7 @@ void loop() {
   if (y < -180) y += 360;
 
   if (!net.connected()) {
+    if (online) snprintf(problem, sizeof(problem), "DROP %lus", (unsigned long)((millis() - since) / 1000));
     online = false;
     if (millis() - lastTry > 3000) {
       online = mqttConnect();
@@ -163,7 +185,7 @@ void loop() {
       delay(200);
       lastUs = micros();
     }
-  } else if (millis() - lastSend >= 33) {
+  } else if (millis() - lastSend >= 66) {
     lastSend = millis();
     while (net.available()) net.read();
     char msg[64];
@@ -176,8 +198,8 @@ void loop() {
     M5.Display.setTextSize(2);
     M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
     M5.Display.setCursor(0, 10);
-    M5.Display.printf("%s      \n\nYaw  %6.1f  \nPitch%6.1f  \n\nBat %d%%  ",
-      online ? "ONLINE" : "NO SERVER", y, pitch, (int)M5.Power.getBatteryLevel());
+    M5.Display.printf("%-12s\n\nYaw  %6.1f  \nPitch%6.1f  \n\nBat %d%%  ",
+      online ? "ONLINE" : problem, y, pitch, (int)M5.Power.getBatteryLevel());
     if (WiFi.status() != WL_CONNECTED) WiFi.reconnect();
   }
 }
