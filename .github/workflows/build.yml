@@ -1,0 +1,31 @@
+name: build
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: arduino/setup-arduino-cli@v2
+      - name: Install M5Stack core and library
+        run: |
+          URL=https://static-cdn.m5stack.com/resource/arduino/package_m5stack_index.json
+          arduino-cli core update-index --additional-urls $URL
+          arduino-cli core install m5stack:esp32 --additional-urls $URL
+          arduino-cli lib update-index
+          arduino-cli lib install M5Unified
+      - name: Compile
+        run: |
+          mkdir GyroTracker
+          cp GyroTracker.ino GyroTracker/
+          FQBN=$(arduino-cli board listall | grep -i 'plus2' | grep -i 'stickc' | awk '{print $NF}' | head -n 1)
+          echo "Board: $FQBN"
+          test -n "$FQBN"
+          arduino-cli compile --fqbn "$FQBN" --output-dir out GyroTracker
+          ls -l out
+          test -f out/GyroTracker.ino.merged.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GyroTracker-firmware
+          path: out/GyroTracker.ino.merged.bin
