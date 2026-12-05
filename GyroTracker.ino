@@ -1,12 +1,10 @@
-// M5StickC Plus2 - гиро-джойстик для мини MR (Wi-Fi + интернет)
-// M5: выстрел. Боковая кнопка: центр. Держать боковую 2 с: настройка Wi-Fi
 #include <M5Unified.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <Preferences.h>
 
-const char *HOST = "broker.emqx.io";
+const char *HOST = "broker.hivemq.com";
 const char *TOPIC = "m5vr/32b2bdc7";
 
 WiFiClient net;
@@ -67,7 +65,6 @@ void updateFilter(float dt) {
   q3 += ( a*wz + b*wy - c*wx) * h;
   float n = sqrtf(q0*q0 + q1*q1 + q2*q2 + q3*q3);
   q0 /= n; q1 /= n; q2 /= n; q3 /= n;
-  // куда смотрит верхний торец стика
   float fx = 2*(q1*q2 - q0*q3), fy = 1 - 2*(q1*q1 + q3*q3), fz = 2*(q2*q3 + q0*q1);
   yaw = atan2f(-fx, fy) * RAD_TO_DEG;
   pitch = asinf(constrain(fz, -1.0f, 1.0f)) * RAD_TO_DEG;
@@ -80,8 +77,8 @@ void setupPortal() {
   web.onNotFound([]() {
     web.send(200, "text/html; charset=utf-8",
       "<meta name=viewport content='width=device-width'><h2>Wi-Fi для M5</h2>"
-      "<form action=/save method=post>Имя сети:<br><input name=s><br>"
-      "Пароль:<br><input name=p type=password><br><br><button>Сохранить</button></form>");
+      "<form action=/save method=post>Имя сети:<br><input name=s autocapitalize=off><br>"
+      "Пароль:<br><input name=p autocapitalize=off><br><br><button>Сохранить</button></form>");
   });
   web.on("/save", HTTP_POST, []() {
     prefs.putString("s", web.arg("s"));
@@ -109,7 +106,6 @@ void connectWifi() {
   }
 }
 
-// минимальный MQTT
 bool mqttConnect() {
   net.stop();
   if (!net.connect(HOST, 1883)) return false;
@@ -140,7 +136,7 @@ void setup() {
   prefs.begin("wifi");
   connectWifi();
   calibrate();
-  yawZero = 0;
+  M5.Display.fillScreen(TFT_BLACK);
 }
 
 void loop() {
