@@ -1,24 +1,23 @@
 #include <M5Unified.h>
-#include <WiFi.h>
-#include <WebServer.h>
-#include <DNSServer.h>
-#include <Preferences.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLE2902.h>
 
-const char *HOST = "broker.hivemq.com";
-const char *TOPIC = "m5vr/32b2bdc7";
+#define SERVICE_ID "7a1e0001-5b7c-4c3a-9f10-32b2bdc70000"
+#define DATA_ID    "7a1e0002-5b7c-4c3a-9f10-32b2bdc70000"
 
-WiFiClient net;
-WebServer web(80);
-DNSServer dns;
-Preferences prefs;
+BLECharacteristic *data;
+volatile bool online = false;
 
 float q0 = 1, q1 = 0, q2 = 0, q3 = 0, bx = 0, by = 0, bz = 0;
 float ax, ay, az, gx, gy, gz, yawZero = 0, yaw = 0, pitch = 0;
-uint32_t lastUs, lastSend, lastDraw, lastTry;
+uint32_t lastUs, lastSend, lastDraw;
 int shots = 0, centers = 0;
-bool online = false;
-char problem[24] = "WAIT";
-uint32_t since = 0;
+
+class Link : public BLEServerCallbacks {
+  void onConnect(BLEServer *s) { online = true; }
+  void onDisconnect(BLEServer *s) { online = false; BLEDevice::startAdvertising(); }
+};
 
 void show(const char *a, const char *b = "", const char *c = "") {
   M5.Display.fillScreen(TFT_BLACK);
@@ -72,99 +71,33 @@ void updateFilter(float dt) {
   pitch = asinf(constrain(fz, -1.0f, 1.0f)) * RAD_TO_DEG;
 }
 
-void setupPortal() {
-  WiFi.mode(WIFI_AP);
-  WiFi.softAP("M5-VR");
-  dns.start(53, "*", WiFi.softAPIP());
-  web.onNotFound([]() {
-    web.send(200, "text/html; charset=utf-8",
-      "<meta name=viewport content='width=device-width'><h2>Wi-Fi для M5</h2>"
-      "<form action=/save method=post>Имя сети:<br><input name=s autocapitalize=off><br>"
-      "Пароль:<br><input name=p autocapitalize=off><br><br><button>Сохранить</button></form>");
-  });
-  web.on("/save", HTTP_POST, []() {
-    prefs.putString("s", web.arg("s"));
-    prefs.putString("p", web.arg("p"));
-    web.send(200, "text/html; charset=utf-8", "<meta charset=utf-8>Сохранено");
-    delay(1000);
-    ESP.restart();
-  });
-  web.begin();
-  show("WiFi setup:", "Join: M5-VR", "192.168.4.1");
-  while (true) { dns.processNextRequest(); web.handleClient(); delay(2); }
-}
-
-void connectWifi() {
-  String s = prefs.getString("s", ""), p = prefs.getString("p", "");
-  if (s.length() == 0) setupPortal();
-  show("WiFi...", s.c_str(), "Hold side btn = setup");
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(s.c_str(), p.c_str());
-  WiFi.setSleep(false);
-  while (WiFi.status() != WL_CONNECTED) {
-    M5.update();
-    if (M5.BtnB.pressedFor(2000)) setupPortal();
-    delay(20);
-  }
-}
-
-bool fail(const char *why) {
-  strlcpy(problem, why, sizeof(problem));
-  net.stop();
-  return false;
-}
-
-bool mqttConnect() {
-  net.stop();
-  if (WiFi.status() != WL_CONNECTED) return fail("NO WIFI");
-  IPAddress ip;
-  if (!WiFi.hostByName(HOST, ip)) return fail("NO DNS");
-  if (!net.connect(ip, 1883)) return fail("PORT FAIL");
-  net.setNoDelay(true);
-  char id[24];
-  snprintf(id, sizeof(id), "m5-%08lx", (unsigned long)esp_random());
-  uint8_t b[64];
-  int L = strlen(id), n = 0;
-  const uint8_t head[] = {0x10, (uint8_t)(12 + L), 0, 4, 'M', 'Q', 'T', 'T', 4, 2, 0, 60, 0, (uint8_t)L};
-  memcpy(b, head, sizeof(head)); n = sizeof(head);
-  memcpy(b + n, id, L); n += L;
-  if (net.write(b, n) != (size_t)n) return fail("SEND FAIL");
-  uint32_t t = millis();
-  while (net.available() < 4) {
-    if (millis() - t > 5000) return fail("NO ANSWER");
-    delay(10);
-  }
-  uint8_t r[4];
-  for (int i = 0; i < 4; i++) r[i] = net.read();
-  if (r[0] != 0x20 || r[3] != 0) return fail("REFUSED");
-  since = millis();
-  return true;
-}
-
-bool mqttPublish(const char *msg) {
-  uint8_t b[128];
-  int t = strlen(TOPIC), m = strlen(msg);
-  b[0] = 0x30; b[1] = 2 + t + m; b[2] = 0; b[3] = t;
-  memcpy(b + 4, TOPIC, t);
-  memcpy(b + 4 + t, msg, m);
-  return net.write(b, 4 + t + m) == (size_t)(4 + t + m);
+void startBluetooth() {
+  BLEDevice::init("M5-VR");
+  BLEServer *server = BLEDevice::createServer();
+  server->setCallbacks(new Link());
+  BLEService *service = server->createService(SERVICE_ID);
+  data = service->createCharacteristic(DATA_ID, BLECharacteristic::PROPERTY_NOTIFY);
+  data->addDescriptor(new BLE2902());
+  service->start();
+  BLEAdvertising *adv = BLEDevice::getAdvertising();
+  adv->addServiceUUID(SERVICE_ID);
+  adv->setScanResponse(true);
+  BLEDevice::startAdvertising();
 }
 
 void setup() {
   auto cfg = M5.config();
   M5.begin(cfg);
   M5.Display.setRotation(1);
-  prefs.begin("wifi");
-  connectWifi();
   calibrate();
+  startBluetooth();
   M5.Display.fillScreen(TFT_BLACK);
 }
 
 void loop() {
   M5.update();
-  if (M5.BtnB.pressedFor(2000)) setupPortal();
-  if (M5.BtnA.wasPressed()) shots++;
-  if (M5.BtnB.wasClicked()) { yawZero = yaw; centers++; }
+  if (M5.BtnA.wasPressed()) shots = (shots + 1) % 100;
+  if (M5.BtnB.wasClicked()) { yawZero = yaw; centers = (centers + 1) % 100; }
 
   if (readImu()) {
     uint32_t now = micros();
@@ -176,21 +109,12 @@ void loop() {
   if (y > 180) y -= 360;
   if (y < -180) y += 360;
 
-  if (!net.connected()) {
-    if (online) snprintf(problem, sizeof(problem), "DROP %lus", (unsigned long)((millis() - since) / 1000));
-    online = false;
-    if (millis() - lastTry > 3000) {
-      online = mqttConnect();
-      lastTry = millis();
-      delay(200);
-      lastUs = micros();
-    }
-  } else if (millis() - lastSend >= 66) {
+  if (online && millis() - lastSend >= 33) {
     lastSend = millis();
-    while (net.available()) net.read();
-    char msg[64];
+    char msg[24];
     snprintf(msg, sizeof(msg), "%.1f,%.1f,%d,%d", y, pitch, shots, centers);
-    online = mqttPublish(msg);
+    data->setValue((uint8_t *)msg, strlen(msg));
+    data->notify();
   }
 
   if (millis() - lastDraw > 300) {
@@ -199,7 +123,6 @@ void loop() {
     M5.Display.setTextColor(TFT_WHITE, TFT_BLACK);
     M5.Display.setCursor(0, 10);
     M5.Display.printf("%-12s\n\nYaw  %6.1f  \nPitch%6.1f  \n\nBat %d%%  ",
-      online ? "ONLINE" : problem, y, pitch, (int)M5.Power.getBatteryLevel());
-    if (WiFi.status() != WL_CONNECTED) WiFi.reconnect();
+      online ? "CONNECTED" : "BT: M5-VR", y, pitch, (int)M5.Power.getBatteryLevel());
   }
 }
